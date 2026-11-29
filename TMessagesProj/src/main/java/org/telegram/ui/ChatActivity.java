@@ -12153,6 +12153,9 @@ public class ChatActivity extends BaseFragment implements
             return;
         }
         if (status != null) {
+            // status.text is kept current by InputTaskStatusController.update()
+            // when the workspace pushes a live step; never pass null here or
+            // the bar falls back to the default 「正在回复」 and stops rotating.
             inputTaskStatusView.showOrUpdate(status.text, status.startedAtElapsedRealtime);
         } else {
             inputTaskStatusView.hide();

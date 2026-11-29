@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
+import java.net.URLDecoder;
 import java.util.regex.Pattern;
 
 /**
@@ -41,8 +42,10 @@ import java.util.regex.Pattern;
  *   InputTaskStatusController.hide(account, dialogId);
  * </pre>
  *
- * Passing {@code null} or an empty status string uses the default copy
- * 「正在回复」 (or "Replying" when the UI language is not Chinese).
+ * Passing {@code null} or an empty status string to {@link #show} uses the
+ * default copy 「正在回复」 (or "Replying" when the UI language is not Chinese).
+ * {@link #update} with {@code null} refreshes the elapsed timer without
+ * replacing a more specific live step already shown.
  *
  * <p>The bar also auto-hides when a real incoming message from that peer
  * arrives, when the user leaves the chat, or after {@link #SILENCE_TIMEOUT_MS}
@@ -59,6 +62,8 @@ public final class InputTaskStatusController {
     public static final String WAIT_PLACEHOLDER = "正在处理…";
     /** Same copy the workspace harness posts while compacting context. */
     public static final String COMPACTION_STATUS = "正在压缩上下文";
+    /** Query key in the placeholder text_link used to carry a live step. */
+    public static final String TASK_STATUS_QUERY = "pi_task_status=";
 
     private static final Pattern WAIT_ELAPSED_PATTERN = Pattern.compile(
             "^还在处理，已等待 \\d+ (秒|分钟)(…|\\.\\.\\.?)$");
@@ -165,6 +170,59 @@ public final class InputTaskStatusController {
             return true;
         }
         return WAIT_ELAPSED_PATTERN.matcher(t).matches();
+    }
+
+    /** Generic wait / elapsed placeholder, not a specific work step. */
+    public static boolean isGenericWaitPlaceholder(CharSequence text) {
+        if (TextUtils.isEmpty(text)) {
+            return false;
+        }
+        String t = text.toString().trim();
+        if (t.equals(WAIT_PLACEHOLDER) || t.equals("正在处理...") || t.equals("正在处理")) {
+            return true;
+        }
+        return WAIT_ELAPSED_PATTERN.matcher(t).matches();
+    }
+
+    public static String liveStatusFromUrl(String url) {
+        if (TextUtils.isEmpty(url)) {
+            return null;
+        }
+        int idx = url.indexOf(TASK_STATUS_QUERY);
+        if (idx < 0) {
+            return null;
+        }
+        String raw = url.substring(idx + TASK_STATUS_QUERY.length());
+        try {
+            String decoded = URLDecoder.decode(raw, "UTF-8");
+            return TextUtils.isEmpty(decoded) ? null : decoded.trim();
+        } catch (Exception ignored) {
+            return TextUtils.isEmpty(raw) ? null : raw.trim();
+        }
+    }
+
+    /**
+     * Live step text carried on a placeholder message: first from a
+     * {@code text_link} entity, then from the visible body if it is already
+     * a specific step (not a generic wait line).
+     */
+    public static String liveStatusFromMessage(MessageObject message) {
+        if (message == null || message.messageOwner == null) {
+            return statusTextForPlaceholder(messagePlainText(message));
+        }
+        ArrayList<TLRPC.MessageEntity> entities = message.messageOwner.entities;
+        if (entities != null) {
+            for (int i = 0, n = entities.size(); i < n; i++) {
+                TLRPC.MessageEntity ent = entities.get(i);
+                if (ent instanceof TLRPC.TL_messageEntityTextUrl) {
+                    String live = liveStatusFromUrl(((TLRPC.TL_messageEntityTextUrl) ent).url);
+                    if (!TextUtils.isEmpty(live)) {
+                        return live;
+                    }
+                }
+            }
+        }
+        return statusTextForPlaceholder(messagePlainText(message));
     }
 
     public static String messagePlainText(MessageObject message) {
@@ -521,20 +579,34 @@ public final class InputTaskStatusController {
         if (!driveBar) {
             return;
         }
-        String statusText = statusTextForPlaceholder(messagePlainText(message));
+        String statusText = liveStatusFromMessage(message);
         long startedAt = startedAtFromMessage(message);
         if (isShowing(account, dialogId)) {
+            // Generic wait / elapsed lines keep the timer alive but must not
+            // overwrite a more specific live step already on the bar.
             update(account, dialogId, statusText);
         } else {
-            showSince(account, dialogId, statusText, startedAt);
+            showSince(account, dialogId, TextUtils.isEmpty(statusText) ? defaultStatusText() : statusText, startedAt);
         }
     }
 
-    private static String statusTextForPlaceholder(String text) {
-        if (text != null && text.trim().equals(COMPACTION_STATUS)) {
+    /**
+     * Map a placeholder body to bar text. Generic wait copy returns null so
+     * {@link #update} can leave a more specific step in place. Compaction and
+     * any other real step text are passed through.
+     */
+    public static String statusTextForPlaceholder(String text) {
+        if (TextUtils.isEmpty(text)) {
+            return null;
+        }
+        String t = text.trim();
+        if (t.equals(COMPACTION_STATUS)) {
             return COMPACTION_STATUS;
         }
-        return defaultStatusText();
+        if (isGenericWaitPlaceholder(t)) {
+            return null;
+        }
+        return t;
     }
 
     private static boolean isRecentEnough(MessageObject message) {
