@@ -467,6 +467,11 @@ public final class InputTaskStatusController {
 
     private static void showInternal(int account, long dialogId, String statusText, long startedAtElapsedRealtime) {
         AndroidUtilities.runOnUIThread(() -> {
+            // Status now lives in the chat bubble. The composer bar is only
+            // kept for the discreet debug preview.
+            if (!previewEnabled) {
+                return;
+            }
             if (dialogId == 0) {
                 return;
             }
@@ -494,6 +499,9 @@ public final class InputTaskStatusController {
 
     public static void update(int account, long dialogId, String statusText) {
         AndroidUtilities.runOnUIThread(() -> {
+            if (!previewEnabled) {
+                return;
+            }
             Status existing = statuses.get(key(account, dialogId));
             if (existing == null) {
                 show(account, dialogId, statusText);
