@@ -215,6 +215,8 @@ import org.telegram.ui.Components.TopicSeparator;
 import org.telegram.ui.Components.TornEdge;
 import org.telegram.ui.Components.TranscribeButton;
 import org.telegram.ui.Components.TypefaceSpan;
+import org.telegram.owpengram.InputTaskStatusController;
+import org.telegram.ui.Components.LiveStatusShimmer;
 import org.telegram.ui.Components.URLSpanBotCommand;
 import org.telegram.ui.Components.URLSpanBrowser;
 import org.telegram.ui.Components.URLSpanMono;
@@ -271,6 +273,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
 
     public boolean clipToGroupBounds;
     public boolean drawForBlur;
+    private LiveStatusShimmer liveStatusShimmer;
     private boolean flipImage;
     private boolean visibleOnScreen = true;
     public boolean shouldCheckVisibleOnScreen;
@@ -6362,6 +6365,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        if (liveStatusShimmer != null) {
+            liveStatusShimmer.stop();
+        }
 
         if (observersGroup != null) {
             observersGroup.removeAllObservers();
@@ -6489,6 +6495,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             if (currentMessageObject.richLayout != null) {
                 currentMessageObject.richLayout.attach(this);
             }
+            updateLiveStatusEffect(currentMessageObject);
         }
         if (transitionParams.animateOutRichLayout != null) {
             transitionParams.animateOutRichLayout.attach(this);
@@ -6770,10 +6777,23 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
 
     public MultiLayoutTypingAnimator botDraftTypingAnimator;
 
+    private void updateLiveStatusEffect(MessageObject messageObject) {
+        boolean live = messageObject != null && InputTaskStatusController.isLiveStatusMessage(currentAccount, messageObject);
+        if (live) {
+            if (liveStatusShimmer == null) {
+                liveStatusShimmer = new LiveStatusShimmer(this);
+            }
+            liveStatusShimmer.start();
+        } else if (liveStatusShimmer != null) {
+            liveStatusShimmer.stop();
+        }
+    }
+
     private void setMessageContent(MessageObject messageObject, MessageObject.GroupedMessages groupedMessages, boolean bottomNear, boolean topNear, boolean firstInChat, boolean lastInChatList) {
         if (messageObject.checkLayout() || currentPosition != null && lastHeight != AndroidUtilities.displaySize.y) {
             currentMessageObject = null;
         }
+        updateLiveStatusEffect(messageObject);
         messageObject.isOutOwnerCached = null;
         boolean widthChanged = lastWidth != getParentWidth();
         lastHeight = AndroidUtilities.displaySize.y;
@@ -14395,7 +14415,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 final int padLeft = Math.max(0, textX - left);
                 final int padRight = Math.max(0, right - (textX + layout.getMinWidth()));
 
-                if (alpha < 1) {
+                final boolean liveStatus = liveStatusShimmer != null && liveStatusShimmer.isRunning();
+                final int liveAlpha = liveStatus ? (int) (0xFF * liveStatusShimmer.textAlpha() * alpha) : 0;
+                if (liveStatus) {
+                    canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), liveAlpha, Canvas.ALL_SAVE_FLAG);
+                } else if (alpha < 1) {
                     canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (0xFF * alpha), Canvas.ALL_SAVE_FLAG);
                 } else {
                     canvas.save();
@@ -14407,6 +14431,13 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     delegate.getTextSelectionHelper().drawRich(currentMessageObject, layout, canvas);
                 }
                 canvas.translate(-textX, -textY);
+                if (liveStatusShimmer != null && liveStatusShimmer.isRunning()) {
+                    float w = currentMessageObject != null ? currentMessageObject.textWidth : 0;
+                    float h = currentMessageObject != null ? currentMessageObject.textHeight(transitionParams) : 0;
+                    if (w <= 0) w = getWidth() - textX;
+                    if (h <= 0) h = dp(20);
+                    liveStatusShimmer.drawHighlight(canvas, textX, textY, w, h);
+                }
                 if (quoteHighlight != null && !quoteHighlight.todo && !quoteHighlight.poll && currentBackgroundDrawable != null) {
                     canvas.save();
                     canvas.clipPath(currentBackgroundDrawable.makePath());
@@ -14431,7 +14462,19 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     if (!drawForBlur && !(canvas instanceof SizeNotifierFrameLayout.SimplerCanvas) && animatedEmojiStack != null && ((currentMessageObject.textLayoutBlocks != null && !currentMessageObject.textLayoutBlocks.isEmpty()) || (transitionParams.animateOutTextBlocks != null && !transitionParams.animateOutTextBlocks.isEmpty()))) {
                         animatedEmojiStack.clearPositions();
                     }
+                    final boolean liveStatus = liveStatusShimmer != null && liveStatusShimmer.isRunning();
+                    if (liveStatus) {
+                        canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (0xFF * liveStatusShimmer.textAlpha()), Canvas.ALL_SAVE_FLAG);
+                    }
                     drawMessageText(canvas);
+                    if (liveStatus) {
+                        float w = currentMessageObject.textWidth;
+                        float h = currentMessageObject.textHeight(transitionParams);
+                        if (w <= 0) w = getWidth() - textX;
+                        if (h <= 0) h = dp(20);
+                        liveStatusShimmer.drawHighlight(canvas, textX, textY, w, h);
+                        canvas.restore();
+                    }
                 }
             }
 

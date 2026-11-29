@@ -24,11 +24,11 @@ import java.util.regex.Pattern;
  * Explicit in-progress task status shown above the chat composer (avatar +
  * shimmering status line + elapsed time).
  *
- * <p>For allowlisted agent bots (see {@link AgentBotAllowlist}), the forked
- * client shows this bar as soon as the user sends a message, and hides the
- * server's wait-placeholder bubble (「正在处理…」 and its elapsed-time
- * edits). Official / unmodified Telegram does not include this logic and
- * keeps the placeholder bubble as the fallback.
+ * <p>The workspace shows a live status chat bubble (the current task title
+ * or step) while a session has work in progress. This class recognizes those
+ * messages so the bubble can animate and notifications can stay quiet. The
+ * composer bar is no longer driven by them. Official Telegram just shows the
+ * title as ordinary text.
  *
  * <p>It is <b>not</b> tied to Telegram typing indicators or {@code sendChatAction}
  * for ordinary bots. A typing indicator alone never opens the bar — even
@@ -184,6 +184,10 @@ public final class InputTaskStatusController {
         return WAIT_ELAPSED_PATTERN.matcher(t).matches();
     }
 
+    public static boolean isTaskStatusUrl(String url) {
+        return !TextUtils.isEmpty(url) && url.contains(TASK_STATUS_QUERY);
+    }
+
     public static String liveStatusFromUrl(String url) {
         if (TextUtils.isEmpty(url)) {
             return null;
@@ -263,12 +267,49 @@ public final class InputTaskStatusController {
         return isAgentDialog(account, dialogId);
     }
 
+    /**
+     * Incoming live status bubble from an allowlisted agent: classic wait
+     * copy, or any message carrying a {@code pi_task_status} text link.
+     */
+    public static boolean isLiveStatusMessage(int account, MessageObject message) {
+        if (isAgentWaitPlaceholder(account, message)) {
+            return true;
+        }
+        if (message == null || message.isOutOwner()) {
+            return false;
+        }
+        if (message.messageOwner != null && message.messageOwner.action != null) {
+            return false;
+        }
+        long dialogId = message.getDialogId();
+        if (dialogId == 0 && message.messageOwner != null) {
+            dialogId = MessageObject.getDialogId(message.messageOwner);
+        }
+        if (!isAgentDialog(account, dialogId)) {
+            return false;
+        }
+        return hasTaskStatusEntity(message);
+    }
+
+    public static boolean hasTaskStatusEntity(MessageObject message) {
+        if (message == null || message.messageOwner == null || message.messageOwner.entities == null) {
+            return false;
+        }
+        for (int i = 0, n = message.messageOwner.entities.size(); i < n; i++) {
+            TLRPC.MessageEntity ent = message.messageOwner.entities.get(i);
+            if (ent instanceof TLRPC.TL_messageEntityTextUrl && isTaskStatusUrl(((TLRPC.TL_messageEntityTextUrl) ent).url)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean containsWaitPlaceholder(int account, ArrayList<MessageObject> arr) {
         if (arr == null) {
             return false;
         }
         for (int i = 0, n = arr.size(); i < n; i++) {
-            if (isAgentWaitPlaceholder(account, arr.get(i))) {
+            if (isLiveStatusMessage(account, arr.get(i))) {
                 return true;
             }
         }
@@ -276,13 +317,11 @@ public final class InputTaskStatusController {
     }
 
     /**
-     * Copy of {@code arr} without allowlisted-agent wait placeholders.
-     * The original list is not mutated. Hidden IDs are remembered so a later
-     * edit into a real reply can be shown as a normal message. When
-     * {@code driveBar} is true (live incoming messages), the input bar is
-     * shown or kept alive. History loads should pass false and call
-     * {@link #onMessagesLoaded} instead, so an old leftover placeholder does
-     * not reopen the bar after a later real reply.
+     * Copy of {@code arr} without allowlisted-agent live status bubbles.
+     * Used by notifications so a transient status title is not pushed as a
+     * new message. The chat list itself keeps these bubbles visible.
+     * Hidden IDs are remembered so a later edit into a real reply can still
+     * notify. The input bar is not driven.
      */
     public static ArrayList<MessageObject> withoutWaitPlaceholder(int account, ArrayList<MessageObject> arr) {
         return withoutWaitPlaceholder(account, arr, true);
@@ -295,8 +334,8 @@ public final class InputTaskStatusController {
         }
         for (int i = 0, n = arr.size(); i < n; i++) {
             MessageObject msg = arr.get(i);
-            if (isAgentWaitPlaceholder(account, msg)) {
-                rememberPlaceholder(account, msg, driveBar);
+            if (isLiveStatusMessage(account, msg)) {
+                rememberPlaceholder(account, msg, false);
             } else if (msg != null) {
                 out.add(msg);
             }
@@ -305,15 +344,14 @@ public final class InputTaskStatusController {
     }
 
     /**
-     * Optimistic show: the user just sent a message to an allowlisted agent.
-     * Mid-turn follow-ups reuse the same bar (same start time), so it does
-     * not flicker hide/show.
+     * The user just sent a message to an allowlisted agent. Status now lives
+     * in a chat bubble, so this is a no-op (kept so existing call sites compile).
      */
     public static void onUserSentToAgent(int account, long dialogId) {
         if (!isAgentDialog(account, dialogId)) {
             return;
         }
-        show(account, dialogId, defaultStatusText());
+        // Status now lives in a chat bubble. Do not open the composer bar.
     }
 
     /**
@@ -331,44 +369,26 @@ public final class InputTaskStatusController {
     }
 
     /**
-     * After history is loaded, restore the bar if this chat is still waiting
-     * on an allowlisted agent (latest message is a hidden placeholder, or a
-     * recent outgoing message with no reply yet).
+     * After history is loaded, remember any live status bubble IDs so a later
+     * conversion into a real reply can still notify. Does not open the composer bar.
      */
     public static void onMessagesLoaded(int account, long dialogId, ArrayList<MessageObject> messages) {
         if (!isAgentDialog(account, dialogId) || messages == null || messages.isEmpty()) {
             return;
         }
-        MessageObject latest = null;
         for (int i = 0, n = messages.size(); i < n; i++) {
             MessageObject msg = messages.get(i);
-            if (msg == null || msg.getId() <= 0) {
-                continue;
+            if (isLiveStatusMessage(account, msg)) {
+                rememberPlaceholder(account, msg, false);
             }
-            if (latest == null || msg.getId() > latest.getId()) {
-                latest = msg;
-            }
-        }
-        if (latest == null) {
-            return;
-        }
-        if (isAgentWaitPlaceholder(account, latest)) {
-            rememberPlaceholder(account, latest);
-            return;
-        }
-        if (latest.isOutOwner() && isRecentEnough(latest)) {
-            showSince(account, dialogId, defaultStatusText(), startedAtFromMessage(latest));
         }
     }
 
     /**
-     * Process incoming edits. Wait-placeholder edits keep the message hidden
-     * and refresh the bar. Edits that turn a hidden placeholder into a real
-     * reply are added to {@code revealed} so the chat can insert them, and
-     * the bar is hidden. All non-placeholder edits are also added to
-     * {@code visibleEdits} (a later edit of an already-revealed reply still
-     * needs to update the bubble). Hidden IDs are kept so UI and
-     * notifications can both observe the same reveal.
+     * Process incoming edits. Live status title/phase edits stay in the chat
+     * list and are added to {@code visibleEdits} so the bubble updates in
+     * place. IDs are remembered so a later conversion into a real reply can
+     * still notify ({@code revealed}). The composer bar is not driven.
      */
     public static void applyEdits(int account, ArrayList<MessageObject> edits,
                                   ArrayList<MessageObject> revealed,
@@ -381,8 +401,11 @@ public final class InputTaskStatusController {
             if (msg == null) {
                 continue;
             }
-            if (isAgentWaitPlaceholder(account, msg)) {
-                rememberPlaceholder(account, msg);
+            if (isLiveStatusMessage(account, msg)) {
+                rememberPlaceholder(account, msg, false);
+                if (visibleEdits != null) {
+                    visibleEdits.add(msg);
+                }
                 continue;
             }
             if (wasHiddenPlaceholder(account, msg)) {
@@ -431,9 +454,6 @@ public final class InputTaskStatusController {
      * 「正在处理…」. Returns null when the preview should be left alone.
      */
     public static CharSequence dialogPreviewOverride(int account, MessageObject message) {
-        if (isAgentWaitPlaceholder(account, message)) {
-            return defaultStatusText();
-        }
         return null;
     }
 
@@ -559,7 +579,7 @@ public final class InputTaskStatusController {
     }
 
     private static void rememberPlaceholder(int account, MessageObject message) {
-        rememberPlaceholder(account, message, true);
+        rememberPlaceholder(account, message, false);
     }
 
     private static void rememberPlaceholder(int account, MessageObject message, boolean driveBar) {
@@ -714,8 +734,8 @@ public final class InputTaskStatusController {
                 }
                 for (int i = 0; i < messageObjects.size(); i++) {
                     MessageObject msg = messageObjects.get(i);
-                    if (isAgentWaitPlaceholder(account, msg)) {
-                        rememberPlaceholder(account, msg);
+                    if (isLiveStatusMessage(account, msg)) {
+                        rememberPlaceholder(account, msg, false);
                     } else if (wasHiddenPlaceholder(account, msg)) {
                         hide(account, dialogId);
                     }
@@ -743,9 +763,8 @@ public final class InputTaskStatusController {
                 if (msg.getDialogId() != 0 && msg.getDialogId() != dialogId) {
                     continue;
                 }
-                if (isAgentWaitPlaceholder(account, msg)) {
-                    rememberPlaceholder(account, msg);
-                    showing = true;
+                if (isLiveStatusMessage(account, msg)) {
+                    rememberPlaceholder(account, msg, false);
                     continue;
                 }
                 anyRealIncoming = true;

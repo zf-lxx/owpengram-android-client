@@ -20892,9 +20892,6 @@ public class ChatActivity extends BaseFragment implements
         }
         ArrayList<MessageObject> messArr = (ArrayList<MessageObject>) args[2];
         InputTaskStatusController.onMessagesLoaded(currentAccount, dialog_id, messArr);
-        if (InputTaskStatusController.containsWaitPlaceholder(currentAccount, messArr)) {
-            messArr = InputTaskStatusController.withoutWaitPlaceholder(currentAccount, messArr, false);
-        }
 
         boolean universalNotify = false;
         HashMap<Integer, MessageObject> oldMessages = null;
@@ -25687,12 +25684,6 @@ public class ChatActivity extends BaseFragment implements
         processNewMessages(arr, true);
     }
     private void processNewMessages(ArrayList<MessageObject> arr, final boolean animatedFromBottom) {
-        if (InputTaskStatusController.containsWaitPlaceholder(currentAccount, arr)) {
-            arr = InputTaskStatusController.withoutWaitPlaceholder(currentAccount, arr);
-            if (arr.isEmpty()) {
-                return;
-            }
-        }
         FileLog.d("processNewMessages " + arr.size() + " messages");
 
         final boolean isBot = UserObject.isBot(currentUser);
